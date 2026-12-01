@@ -1,7 +1,6 @@
 package tr.anka;
 
 import org.bukkit.*;
-import org.bukkit.block.Block;
 import org.bukkit.command.*;
 import org.bukkit.configuration.file.*;
 import org.bukkit.enchantments.Enchantment;
@@ -17,6 +16,7 @@ import org.bukkit.plugin.java.JavaPlugin;
 import org.bukkit.potion.*;
 import org.bukkit.scheduler.BukkitRunnable;
 import org.bukkit.scoreboard.*;
+import org.bukkit.util.Vector;
 import java.io.*;
 import java.lang.reflect.Array;
 import java.util.*;
@@ -26,6 +26,7 @@ public class AnkaPvP extends JavaPlugin implements CommandExecutor, TabCompleter
     private final Map<String, Arena> arenalar = new HashMap<>();
     private final Map<UUID, Mac> aktifMaclar = new HashMap<>();
     private final Map<UUID, DuelloIstek> istekler = new HashMap<>();
+    private final Map<String, UUID> siraBekleyenler = new HashMap<>();
     private final Map<UUID, ItemStack[]> yedekInv = new HashMap<>();
     private final Map<UUID, Location> yedekKonum = new HashMap<>();
     private File arenaFile;
@@ -76,12 +77,16 @@ public class AnkaPvP extends JavaPlugin implements CommandExecutor, TabCompleter
             } else if (a.size() == 2 && !a.get(0).equalsIgnoreCase("kabul")) {
                 liste.addAll(modlar);
             }
-        } else if (sender.isOp()) {
-            if (a.size() == 1) liste.addAll(List.of("arenaolustur", "pos1", "pos2", "sil", "liste"));
-            else if (a.size() == 2) {
-                if (a.get(0).equalsIgnoreCase("arenaolustur")) liste.addAll(List.of("arena1", "arena2", "sumo1"));
-                else liste.addAll(arenalar.keySet());
-            } else if (a.size() == 3 && a.get(0).equalsIgnoreCase("arenaolustur")) {
+        } else {
+            if (a.size() == 1) {
+                liste.addAll(List.of("sira", "bot", "ayril"));
+                if (sender.isOp()) liste.addAll(List.of("arenaolustur", "pos1", "pos2", "sil", "liste"));
+            } else if (a.size() == 2) {
+                String alt = a.get(0).toLowerCase();
+                if (alt.equals("sira") || alt.equals("bot")) liste.addAll(modlar);
+                else if (alt.equals("arenaolustur") && sender.isOp()) liste.addAll(List.of("arena1", "arena2", "sumo1"));
+                else if (sender.isOp()) liste.addAll(arenalar.keySet());
+            } else if (a.size() == 3 && a.get(0).equalsIgnoreCase("arenaolustur") && sender.isOp()) {
                 liste.addAll(List.of("kolezyum", "buz", "nether", "japon"));
             }
         }
@@ -116,19 +121,46 @@ public class AnkaPvP extends JavaPlugin implements CommandExecutor, TabCompleter
             if (a.size() >= 2 && modlar.contains(a.get(1).toLowerCase())) {
                 istekGonder(p, hedef, a.get(1).toLowerCase());
             } else {
-                modMenusuAc(p, hedef);
+                modMenusuAc(p, hedef, false);
             }
             return true;
         }
 
-        if (!p.isOp()) { p.sendMessage(prf + "§cYetkin yok!"); return true; }
         if (a.isEmpty()) {
-            p.sendMessage(prf + "§e/pvp arenaolustur <ad> [kolezyum|buz|nether|japon]");
-            p.sendMessage(prf + "§e/pvp pos1 <ad> | pos2 <ad> | sil <ad> | liste");
+            p.sendMessage(prf + "§e/pvp sira [mod] §7- Otomatik eslesme (15sn rakip gelmezse Bot gelir)");
+            p.sendMessage(prf + "§e/pvp bot [mod] §7- Tek basina aninda Yapay Zeka Bot ile 1v1 gir");
+            if (p.isOp()) p.sendMessage(prf + "§cOP: /pvp arenaolustur <ad> [kolezyum|buz|nether|japon], pos1, pos2, sil, liste");
             return true;
         }
 
         String alt = a.get(0).toLowerCase();
+        if (alt.equals("sira")) {
+            if (aktifMaclar.containsKey(p.getUniqueId())) { p.sendMessage(prf + "§cZaten duellodasin!"); return true; }
+            if (a.size() < 2 || !modlar.contains(a.get(1).toLowerCase())) {
+                modMenusuAc(p, null, false);
+                return true;
+            }
+            sirayaGir(p, a.get(1).toLowerCase());
+            return true;
+        } else if (alt.equals("bot")) {
+            if (aktifMaclar.containsKey(p.getUniqueId())) { p.sendMessage(prf + "§cZaten duellodasin!"); return true; }
+            if (a.size() < 2 || !modlar.contains(a.get(1).toLowerCase())) {
+                modMenusuAc(p, null, true);
+                return true;
+            }
+            Arena bosArena = bosArenaBul();
+            if (bosArena == null) { p.sendMessage(prf + "§cBos arena yok! Once /pvp arenaolustur arena1 yaz."); return true; }
+            botMacBaslat(p, bosArena, a.get(1).toLowerCase());
+            return true;
+        } else if (alt.equals("ayril")) {
+            siraBekleyenler.values().remove(p.getUniqueId());
+            Mac m = aktifMaclar.get(p.getUniqueId());
+            if (m != null) macBitir(m, m.p2, p);
+            else p.sendMessage(prf + "§eSiradan ayrildin.");
+            return true;
+        }
+
+        if (!p.isOp()) { p.sendMessage(prf + "§cYetkin yok!"); return true; }
         if (alt.equals("arenaolustur") && a.size() >= 2) {
             String ad = a.get(1).toLowerCase();
             String tema = a.size() >= 3 ? a.get(2).toLowerCase() : "kolezyum";
@@ -147,6 +179,36 @@ public class AnkaPvP extends JavaPlugin implements CommandExecutor, TabCompleter
             p.sendMessage(prf + "§eArenalar: §f" + String.join(", ", arenalar.keySet()));
         }
         return true;
+    }
+    private void sirayaGir(Player p, String mod) {
+        String prf = "§8[§cAnkaPvP§8] ";
+        UUID bekleyen = siraBekleyenler.get(mod);
+        if (bekleyen != null && !bekleyen.equals(p.getUniqueId())) {
+            Player rakip = Bukkit.getPlayer(bekleyen);
+            siraBekleyenler.remove(mod);
+            if (rakip != null && rakip.isOnline() && !aktifMaclar.containsKey(rakip.getUniqueId())) {
+                Arena ar = bosArenaBul();
+                if (ar != null) { macBaslat(rakip, p, ar, mod); return; }
+            }
+        }
+        siraBekleyenler.put(mod, p.getUniqueId());
+        p.sendMessage(prf + "§e" + mod.toUpperCase() + " §asirasina girdin! 15 saniye icinde rakip gelmezse §eAnkaBot §aile mac baslayacak...");
+        new BukkitRunnable() {
+            int s = 15;
+            @Override
+            public void run() {
+                if (!p.isOnline() || !p.getUniqueId().equals(siraBekleyenler.get(mod))) { cancel(); return; }
+                if (s <= 0) {
+                    siraBekleyenler.remove(mod);
+                    Arena ar = bosArenaBul();
+                    if (ar != null) botMacBaslat(p, ar, mod);
+                    else p.sendMessage(prf + "§cSu an bos arena yok!");
+                    cancel();
+                    return;
+                }
+                s--;
+            }
+        }.runTaskTimer(this, 20L, 20L);
     }
 
     private void arenaInsaEt(Player p, Location m, String ad, String tema) {
@@ -202,8 +264,9 @@ public class AnkaPvP extends JavaPlugin implements CommandExecutor, TabCompleter
         p.teleport(ar.pos1);
         p.sendMessage("§8[§cAnkaPvP§8] §a1v1 Kolezyum Arenasi insa edildi: §e" + ad);
     }
-    private void modMenusuAc(Player p, Player hedef) {
-        Inventory inv = Bukkit.createInventory(null, 27, "§81v1 Mod Sec: §c" + hedef.getName());
+    private void modMenusuAc(Player p, Player hedef, boolean botMu) {
+        String baslik = hedef != null ? "§81v1 Mod Sec: §c" + hedef.getName() : (botMu ? "§8Bot 1v1 Mod Sec" : "§8Sira 1v1 Mod Sec");
+        Inventory inv = Bukkit.createInventory(null, 27, baslik);
         inv.setItem(10, ikon(Material.NETHERITE_SWORD, "§5Netherite PvP", "netherite"));
         inv.setItem(11, ikon(Material.END_CRYSTAL, "§dCrystal PvP", "crystal"));
         inv.setItem(12, ikon(Material.LAVA_BUCKET, "§6Classic / UHC PvP", "uhc"));
@@ -219,7 +282,7 @@ public class AnkaPvP extends JavaPlugin implements CommandExecutor, TabCompleter
         ItemStack i = new ItemStack(m);
         ItemMeta meta = i.getItemMeta();
         meta.setDisplayName(ad);
-        meta.setLore(List.of("§7Mod: §f" + kod, "§aTikla ve istek gonder!"));
+        meta.setLore(List.of("§7Mod: §f" + kod, "§aTikla ve basla!"));
         i.setItemMeta(meta);
         return i;
     }
@@ -235,29 +298,60 @@ public class AnkaPvP extends JavaPlugin implements CommandExecutor, TabCompleter
         return null;
     }
 
+    private void oyuncuHazirla(Player pl, String mod) {
+        yedekInv.put(pl.getUniqueId(), pl.getInventory().getContents());
+        yedekKonum.put(pl.getUniqueId(), pl.getLocation());
+        pl.getInventory().clear();
+        pl.getInventory().setArmorContents(null);
+        for (PotionEffect pe : pl.getActivePotionEffects()) pl.removePotionEffect(pe.getType());
+        pl.setHealth(20.0);
+        pl.setFoodLevel(20);
+        pl.setGameMode(GameMode.SURVIVAL);
+        kitVer(pl, mod);
+    }
+
     private void macBaslat(Player p1, Player p2, Arena arena, String mod) {
         arena.dolu = true;
-        Mac mac = new Mac(p1, p2, arena, mod);
+        Mac mac = new Mac(p1, p2, null, arena, mod);
         aktifMaclar.put(p1.getUniqueId(), mac);
         aktifMaclar.put(p2.getUniqueId(), mac);
-
-        for (Player pl : List.of(p1, p2)) {
-            yedekInv.put(pl.getUniqueId(), pl.getInventory().getContents());
-            yedekKonum.put(pl.getUniqueId(), pl.getLocation());
-            pl.getInventory().clear();
-            pl.getInventory().setArmorContents(null);
-            for (PotionEffect pe : pl.getActivePotionEffects()) pl.removePotionEffect(pe.getType());
-            pl.setHealth(20.0);
-            pl.setFoodLevel(20);
-            pl.setGameMode(GameMode.SURVIVAL);
-            kitVer(pl, mod);
-        }
+        oyuncuHazirla(p1, mod);
+        oyuncuHazirla(p2, mod);
         p1.teleport(arena.pos1);
         p2.teleport(arena.pos2);
         p1.sendTitle("§c§l1v1 DUELLO", "§eMod: §f" + mod.toUpperCase() + " §7vs §c" + p2.getName(), 5, 40, 5);
         p2.sendTitle("§c§l1v1 DUELLO", "§eMod: §f" + mod.toUpperCase() + " §7vs §c" + p1.getName(), 5, 40, 5);
     }
 
+    private void botMacBaslat(Player p1, Arena arena, String mod) {
+        arena.dolu = true;
+        oyuncuHazirla(p1, mod);
+        p1.teleport(arena.pos1);
+
+        Husk bot = (Husk) arena.pos2.getWorld().spawnEntity(arena.pos2, EntityType.HUSK);
+        bot.setCustomName("§eAnkaBot");
+        bot.setCustomNameVisible(true);
+        bot.setSilent(true);
+        bot.setAdult();
+        bot.setRemoveWhenFarAway(false);
+        bot.setMaxHealth(20.0);
+        bot.setHealth(20.0);
+
+        ItemStack kafa = new ItemStack(Material.PLAYER_HEAD);
+        SkullMeta sm = (SkullMeta) kafa.getItemMeta();
+        if (sm != null) { sm.setOwningPlayer(Bukkit.getOfflinePlayer("Steve")); kafa.setItemMeta(sm); }
+        bot.getEquipment().setHelmet(kafa);
+        if (!mod.equals("sumo")) {
+            bot.getEquipment().setChestplate(new ItemStack(mod.equals("netherite") || mod.equals("crystal") ? Material.NETHERITE_CHESTPLATE : Material.DIAMOND_CHESTPLATE));
+            bot.getEquipment().setLeggings(new ItemStack(mod.equals("netherite") || mod.equals("crystal") ? Material.NETHERITE_LEGGINGS : Material.DIAMOND_LEGGINGS));
+            bot.getEquipment().setBoots(new ItemStack(mod.equals("netherite") || mod.equals("crystal") ? Material.NETHERITE_BOOTS : Material.DIAMOND_BOOTS));
+            bot.getEquipment().setItemInMainHand(new ItemStack(mod.equals("axe") ? Material.DIAMOND_AXE : (mod.equals("archer") ? Material.BOW : Material.NETHERITE_SWORD)));
+        }
+
+        Mac mac = new Mac(p1, null, bot, arena, mod);
+        aktifMaclar.put(p1.getUniqueId(), mac);
+        p1.sendTitle("§c§l1v1 BOT DUELLO", "§eMod: §f" + mod.toUpperCase() + " §7vs §eAnkaBot", 5, 40, 5);
+    }
     private void kitVer(Player p, String mod) {
         PlayerInventory inv = p.getInventory();
         switch (mod) {
@@ -341,15 +435,20 @@ public class AnkaPvP extends JavaPlugin implements CommandExecutor, TabCompleter
         i.addUnsafeEnchantment(e, lvl);
         return i;
     }
+
     private void macBitir(Mac mac, Player kazanan, Player kaybeden) {
         if (mac.bitti) return;
         mac.bitti = true;
         mac.haritayiTemizle();
         mac.arena.dolu = false;
+        if (mac.bot != null && !mac.bot.isDead()) mac.bot.remove();
 
-        Bukkit.broadcastMessage("§8[§cAnkaPvP§8] §a" + kazanan.getName() + " §f(" + mac.mod.toUpperCase() + ") duellosunda §c" + kaybeden.getName() + " §fadli rakibini yendi!");
+        String kazananAd = (kazanan != null) ? kazanan.getName() : "AnkaBot";
+        String kaybedenAd = (kaybeden != null) ? kaybeden.getName() : "AnkaBot";
+        Bukkit.broadcastMessage("§8[§cAnkaPvP§8] §a" + kazananAd + " §f(" + mac.mod.toUpperCase() + ") duellosunda §c" + kaybedenAd + " §fadli rakibini yendi!");
 
-        for (Player pl : List.of(kazanan, kaybeden)) {
+        for (Player pl : List.of(mac.p1, mac.p2)) {
+            if (pl == null) continue;
             aktifMaclar.remove(pl.getUniqueId());
             pl.getInventory().clear();
             pl.getInventory().setArmorContents(null);
@@ -362,7 +461,6 @@ public class AnkaPvP extends JavaPlugin implements CommandExecutor, TabCompleter
             if (yedekKonum.containsKey(pl.getUniqueId())) pl.teleport(yedekKonum.remove(pl.getUniqueId()));
         }
     }
-
     private void macDongusu() {
         new BukkitRunnable() {
             @Override
@@ -370,41 +468,64 @@ public class AnkaPvP extends JavaPlugin implements CommandExecutor, TabCompleter
                 for (Mac m : new HashSet<>(aktifMaclar.values())) {
                     if (m.bitti) continue;
                     m.sure++;
+                    if (m.bot != null) {
+                        if (m.bot.isDead()) { macBitir(m, m.p1, null); continue; }
+                        m.bot.setTarget(m.p1);
+                        if (m.bot.getLocation().distance(m.p1.getLocation()) <= 3.2) {
+                            m.bot.swingMainHand();
+                            Vector yon = m.p1.getLocation().toVector().subtract(m.bot.getLocation().toVector()).normalize();
+                            m.p1.setVelocity(yon.multiply(0.42).setY(0.25));
+                            if (!m.mod.equals("sumo") && !m.mod.equals("boxing")) m.p1.damage(3.0, m.bot);
+                            if (m.mod.equals("boxing") && m.vuruslar.merge(m.bot.getUniqueId(), 1, Integer::sum) >= 100) {
+                                macBitir(m, null, m.p1); continue;
+                            }
+                        }
+                    }
                     if (m.mod.equals("sumo")) {
                         if (m.p1.getLocation().getY() < m.arena.pos1.getY() - 3) { macBitir(m, m.p2, m.p1); continue; }
-                        if (m.p2.getLocation().getY() < m.arena.pos2.getY() - 3) { macBitir(m, m.p1, m.p2); continue; }
+                        if (m.p2 != null && m.p2.getLocation().getY() < m.arena.pos2.getY() - 3) { macBitir(m, m.p1, m.p2); continue; }
+                        if (m.bot != null && m.bot.getLocation().getY() < m.arena.pos2.getY() - 3) { macBitir(m, m.p1, null); continue; }
                     }
                     m.tabloGuncelle();
                 }
             }
-        }.runTaskTimer(this, 20L, 20L);
+        }.runTaskTimer(this, 10L, 10L);
     }
 
     @EventHandler
     public void onClick(InventoryClickEvent e) {
         if (!(e.getWhoClicked() instanceof Player p)) return;
         String baslik = e.getView().getTitle();
-        if (baslik.startsWith("§81v1 Mod Sec: §c")) {
+        if (baslik.startsWith("§81v1 Mod Sec: §c") || baslik.equals("§8Bot 1v1 Mod Sec") || baslik.equals("§8Sira 1v1 Mod Sec")) {
             e.setCancelled(true);
             if (e.getCurrentItem() == null || e.getCurrentItem().getItemMeta() == null) return;
-            String hedefAd = baslik.replace("§81v1 Mod Sec: §c", "");
-            Player hedef = Bukkit.getPlayer(hedefAd);
-            p.closeInventory();
-            if (hedef == null) return;
             String mod = e.getCurrentItem().getItemMeta().getLore().get(0).replace("§7Mod: §f", "");
-            istekGonder(p, hedef, mod);
+            p.closeInventory();
+            if (baslik.equals("§8Bot 1v1 Mod Sec")) {
+                Arena ar = bosArenaBul();
+                if (ar != null) botMacBaslat(p, ar, mod);
+                else p.sendMessage("§8[§cAnkaPvP§8] §cBos arena yok!");
+            } else if (baslik.equals("§8Sira 1v1 Mod Sec")) {
+                sirayaGir(p, mod);
+            } else {
+                Player hedef = Bukkit.getPlayer(baslik.replace("§81v1 Mod Sec: §c", ""));
+                if (hedef != null) istekGonder(p, hedef, mod);
+            }
         }
     }
 
     @EventHandler
     public void onHit(EntityDamageByEntityEvent e) {
-        if (!(e.getEntity() instanceof Player kurban) || !(e.getDamager() instanceof Player saldiran)) return;
+        if (!(e.getDamager() instanceof Player saldiran)) return;
         Mac m = aktifMaclar.get(saldiran.getUniqueId());
-        if (m == null || m != aktifMaclar.get(kurban.getUniqueId())) return;
-        if (m.mod.equals("sumo") || m.mod.equals("boxing")) e.setDamage(0.0);
-        if (m.mod.equals("boxing")) {
-            int vurus = m.vuruslar.merge(saldiran.getUniqueId(), 1, Integer::sum);
-            if (vurus >= 100) macBitir(m, saldiran, kurban);
+        if (m == null) return;
+        if (e.getEntity() == m.p2 || e.getEntity() == m.bot) {
+            if (m.mod.equals("sumo") || m.mod.equals("boxing")) e.setDamage(0.0);
+            if (m.mod.equals("boxing")) {
+                if (m.vuruslar.merge(saldiran.getUniqueId(), 1, Integer::sum) >= 100) {
+                    macBitir(m, saldiran, m.p2);
+                }
+            }
         }
     }
 
@@ -436,6 +557,7 @@ public class AnkaPvP extends JavaPlugin implements CommandExecutor, TabCompleter
 
     @EventHandler
     public void onQuit(PlayerQuitEvent e) {
+        siraBekleyenler.values().remove(e.getPlayer().getUniqueId());
         Mac m = aktifMaclar.get(e.getPlayer().getUniqueId());
         if (m != null) macBitir(m, (e.getPlayer() == m.p1) ? m.p2 : m.p1, e.getPlayer());
     }
@@ -467,11 +589,11 @@ public class AnkaPvP extends JavaPlugin implements CommandExecutor, TabCompleter
     record DuelloIstek(UUID gonderen, String mod, long zaman) {}
 
     class Mac {
-        Player p1, p2; Arena arena; String mod; int sure = 0; boolean bitti = false;
+        Player p1, p2; Husk bot; Arena arena; String mod; int sure = 0; boolean bitti = false;
         Map<UUID, Integer> vuruslar = new HashMap<>();
         Set<Location> degisenBloklar = new HashSet<>();
 
-        Mac(Player p1, Player p2, Arena arena, String mod) { this.p1 = p1; this.p2 = p2; this.arena = arena; this.mod = mod; }
+        Mac(Player p1, Player p2, Husk bot, Arena arena, String mod) { this.p1 = p1; this.p2 = p2; this.bot = bot; this.arena = arena; this.mod = mod; }
 
         void haritayiTemizle() {
             for (Location loc : degisenBloklar) loc.getBlock().setType(Material.AIR, false);
@@ -480,17 +602,19 @@ public class AnkaPvP extends JavaPlugin implements CommandExecutor, TabCompleter
 
         void tabloGuncelle() {
             for (Player pl : List.of(p1, p2)) {
-                Player rakip = (pl == p1) ? p2 : p1;
+                if (pl == null) continue;
+                String rakipAd = (pl == p1) ? (p2 != null ? p2.getName() : "AnkaBot") : p1.getName();
+                UUID rakipId = (pl == p1) ? (p2 != null ? p2.getUniqueId() : bot.getUniqueId()) : p1.getUniqueId();
                 Scoreboard sb = Bukkit.getScoreboardManager().getNewScoreboard();
                 Objective obj = sb.registerNewObjective("pvp", Criteria.DUMMY, "§c§l1v1 DUELLO");
                 obj.setDisplaySlot(DisplaySlot.SIDEBAR);
                 obj.getScore("§7Mod: §e" + mod.toUpperCase()).setScore(6);
-                obj.getScore("§7Sure: §f" + sure + "s").setScore(5);
+                obj.getScore("§7Sure: §f" + (sure / 2) + "s").setScore(5);
                 obj.getScore(" ").setScore(4);
-                obj.getScore("§7Rakip: §c" + rakip.getName()).setScore(3);
+                obj.getScore("§7Rakip: §c" + rakipAd).setScore(3);
                 if (mod.equals("boxing")) {
                     obj.getScore("§aSenin Vurusun: §f" + vuruslar.getOrDefault(pl.getUniqueId(), 0) + "/100").setScore(2);
-                    obj.getScore("§cRakip Vurusu: §f" + vuruslar.getOrDefault(rakip.getUniqueId(), 0) + "/100").setScore(1);
+                    obj.getScore("§cRakip Vurusu: §f" + vuruslar.getOrDefault(rakipId, 0) + "/100").setScore(1);
                 } else {
                     obj.getScore("§aCanin: §c" + (int) Math.ceil(pl.getHealth()) + "❤").setScore(2);
                 }
