@@ -1,0 +1,9 @@
+name: AnkaPvP
+version: 1.0
+main: tr.anka.AnkaPvP
+api-version: '1.21'
+commands:
+  pvp:
+    description: AnkaPvP arena ve mod yonetimi
+  duello:
+    description: Oyuncuya duello istegi gonderir
