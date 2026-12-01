@@ -1,0 +1,31 @@
+name: Eklenti Derle
+on:
+  push:
+    branches: [ "main", "master" ]
+  workflow_dispatch:
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Java 21 Kur
+        uses: actions/setup-java@v4
+        with:
+          java-version: '21'
+          distribution: 'temurin'
+      - name: JAR Olustur
+        run: |
+          mkdir -p build/classes target
+          U="https://hub."
+          U="${U}spigotmc.org/nexus/content/repositories/snapshots/org/spigotmc/spigot-api/1.21.4-R0.1-SNAPSHOT/"
+          XML=$(curl -s "${U}maven-metadata.xml")
+          VER=$(echo "$XML" | grep -oPm1 "(?<=<value>)[^<]+")
+          curl -s -L "${U}spigot-api-${VER}.jar" -o spigot-api.jar
+          javac -cp spigot-api.jar -d build/classes src/main/java/tr/anka/*.java
+          cp -r src/main/resources/* build/classes/
+          jar cf target/AnkaPvP-1.0.jar -C build/classes .
+      - name: JAR Dosyasini Yukle
+        uses: actions/upload-artifact@v4
+        with:
+          name: AnkaPvP-JAR
+          path: target/*.jar
